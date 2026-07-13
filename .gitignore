@@ -7,3 +7,12 @@
 
 # machine-local Claude Code config (headroom proxy env + hooks)
 .claude/settings.local.json
+.claude/worktrees/
+
+# macOS junk
+.DS_Store
+
+# External-tool session artifacts (previously ignored only via .git/info/exclude or global config)
+.codeboarding/
+.playwright-mcp/
+.diffviewer/
