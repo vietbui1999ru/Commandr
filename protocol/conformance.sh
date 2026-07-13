@@ -8,8 +8,8 @@
 #                                     # (driver verbs: capabilities, turn-end <dir>,
 #                                     #  session-end <dir> <sid> — see c13_adapter)
 #
-# Status: C01-C28 live, including the adapter-mode C13 drive, the §12 council gate,
-# the §13 index fold, and the §14 annotation loop.
+# Status: C01-C29 live, including the adapter-mode C13 drive, the §12 council gate,
+# the §13 index fold, the §14 annotation loop, and the §9 namespace fence.
 #
 # Env overrides: CLAIM_CMD (default: claim), COMPLETE_CMD (default: complete),
 #                GATE_CMD (default: pre-commit-gate), PROGRESS_CMD (default: progress),
@@ -954,14 +954,44 @@ PY
   ok "$id" "exclusive-create + next-seq; task_annotation event (author+seq, no body); gitignored; allowlist (ANNOT-1..7, EVENT-2/3, ADAPTER-2)"
 }
 
+# Reserved bus sub-namespaces directly under .agents/ (§9, ADAPTER-2 fence). Any
+# other entry (a stray harness-private dir, a rogue file) fails conformance.
+check_namespaces() { # check_namespaces <bus> -> 0 if every entry is reserved, 1 otherwise
+  local bus="$1" allow="inbox claimed done approvals council annotations sessions events.jsonl registry.json .gitkeep"
+  local f b a hit
+  for f in "$bus"/* "$bus"/.[!.]*; do
+    [ -e "$f" ] || continue
+    b=$(basename "$f")
+    hit=0
+    for a in $allow; do [ "$b" = "$a" ] && { hit=1; break; }; done
+    [ "$hit" = 1 ] || return 1
+  done
+  return 0
+}
+
+c29() { # namespace fence / ADAPTER-2 (§9): only reserved entries directly under .agents/
+  local id="C29-namespace-fence"
+  local root; root=$(mktemp -d "${TMPDIR:-/tmp}/agents-namespace.XXXXXX")
+  local bus="$root/.agents"
+  mkdir -p "$bus"/{inbox,claimed,done,approvals,council,annotations,sessions}
+  : > "$bus/events.jsonl"; : > "$bus/registry.json"; : > "$bus/.gitkeep"
+  check_namespaces "$bus" \
+    || { bad "$id" "legal namespace set (incl. sessions/) rejected (false positive)"; rm -rf "$root"; return; }
+  mkdir -p "$bus/harness-private"
+  check_namespaces "$bus" \
+    && bad "$id" "stray .agents/harness-private/ accepted (ADAPTER-2)" \
+    || ok "$id" "legal namespaces incl. sessions/ pass; stray entry rejected (ADAPTER-2, §9)"
+  rm -rf "$root"
+}
+
 # --- run -----------------------------------------------------------------------
 c01; c02; c03; c04; c05; c06; c07; c08; c09; c10; c11; c12; c13; c14
 c15; c16; c17; c18; c19; c20
 c21; c22; c23; c24
 c25; c26; c27
-c28
+c28; c29
 printf '\n%d passed, %d failed, %d skipped\n' "$PASS" "$FAIL" "$SKIP"
-# All 28 cases are live (0 stubs). A skip means a tool was missing from PATH or a
+# All 29 cases are live (0 stubs). A skip means a tool was missing from PATH or a
 # prerequisite failed — a misconfigured run, not a pass. Fail closed so a fully
 # skipped run can never report green (0 passed / 0 failed must not exit 0).
 [ "$FAIL" -eq 0 ] && [ "$SKIP" -eq 0 ] && [ "$PASS" -gt 0 ] || exit 1
