@@ -29,6 +29,11 @@ COUNCIL_CMD=${COUNCIL_CMD:-council}
 INDEX_CMD=${INDEX_CMD:-index}
 ANNOT_WRITE_CMD=${ANNOT_WRITE_CMD:-annotate-write}
 export PROGRESS_CMD   # adapters resolve their emitter through this in adapter mode
+
+# Single source of truth for §9's reserved bus sub-namespaces (ADAPTER-2 fence).
+# check_namespaces, c13_shared_asserts, and c28 all read this one list — do not
+# fork a second hardcoded allow-list.
+RESERVED_NAMESPACES="inbox claimed done approvals council annotations sessions events.jsonl registry.json .gitkeep"
 ADAPTER_CMD=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -536,16 +541,14 @@ for line in open(sys.argv[1]):
     if line.strip(): json.loads(line)
 PY
   fi
-  # ADAPTER-2: nothing harness-private under .agents/ — only the SPEC §2 entries
-  local f b
-  for f in .agents/* .agents/.[!.]*; do
-    [ -e "$f" ] || continue
-    b=$(basename "$f")
-    case "$b" in
-      inbox|claimed|done|approvals|council|annotations|events.jsonl|registry.json) ;;
-      *) bad "$id" "unexpected entry under .agents/: $b (ADAPTER-2)"; return ;;
-    esac
-  done
+  # ADAPTER-2: nothing harness-private under .agents/ — only RESERVED_NAMESPACES
+  # (§9). Regression guard: sessions/ is reserved, not harness-private — inject
+  # it transiently to prove the shared fence (check_namespaces) accepts it
+  # rather than false-failing (the bug this guard would have caught).
+  mkdir -p .agents/sessions
+  check_namespaces .agents; local ns_rc=$?
+  rmdir .agents/sessions 2>/dev/null
+  [ $ns_rc -eq 0 ] || { bad "$id" "unexpected entry under .agents/: $NS_VIOLATION (ADAPTER-2)"; return; }
   # ...and nothing smuggled INSIDE the spec'd directories: no subdirectories,
   # and every nested file must match its directory's content type.
   local viol
@@ -935,16 +938,16 @@ PY
   grep -q 'Cap retries at 3\.' "$f" \
     || { bad "$id" "first annotation overwritten by the second (ANNOT-3)"; return; }
 
-  # ADAPTER-2 allowlist: annotations/ is an accepted bus dir; nested files match
-  # annotations/<task>/<turn>-<seq>.json; the only nested dir is the per-task dir.
+  # ADAPTER-2 allowlist (RESERVED_NAMESPACES, §9): regression guard — sessions/
+  # is reserved, not harness-private; inject it transiently to prove
+  # check_namespaces accepts it. annotations/ is an accepted bus dir; nested
+  # files match annotations/<task>/<turn>-<seq>.json; the only nested dir is
+  # the per-task dir (checked separately below).
   local viol
-  viol=$(find "$bus" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | while read -r p; do
-    case "$(basename "$p")" in
-      inbox|claimed|done|approvals|council|annotations) ;;
-      *) printf '%s\n' "$(basename "$p")" ;;
-    esac
-  done | head -1)
-  [ -z "$viol" ] || { bad "$id" "unexpected bus dir: $viol (ADAPTER-2)"; return; }
+  mkdir -p "$bus/sessions"
+  check_namespaces "$bus"; local ns_rc=$?
+  rmdir "$bus/sessions" 2>/dev/null
+  [ $ns_rc -eq 0 ] || { bad "$id" "unexpected bus entry: $NS_VIOLATION (ADAPTER-2)"; return; }
   viol=$(find "$bus/annotations" -mindepth 1 -type f 2>/dev/null | while read -r p; do
     case "$p" in */annotations/*/*.json) ;; *) printf '%s\n' "$p" ;; esac
   done | head -1)
@@ -956,15 +959,17 @@ PY
 
 # Reserved bus sub-namespaces directly under .agents/ (§9, ADAPTER-2 fence). Any
 # other entry (a stray harness-private dir, a rogue file) fails conformance.
+# Reads the single RESERVED_NAMESPACES list (defined at top of file). On
+# rejection, sets NS_VIOLATION to the offending basename for the caller to report.
 check_namespaces() { # check_namespaces <bus> -> 0 if every entry is reserved, 1 otherwise
-  local bus="$1" allow="inbox claimed done approvals council annotations sessions events.jsonl registry.json .gitkeep"
-  local f b a hit
+  local bus="$1" f b a hit
+  NS_VIOLATION=""
   for f in "$bus"/* "$bus"/.[!.]*; do
     [ -e "$f" ] || continue
     b=$(basename "$f")
     hit=0
-    for a in $allow; do [ "$b" = "$a" ] && { hit=1; break; }; done
-    [ "$hit" = 1 ] || return 1
+    for a in $RESERVED_NAMESPACES; do [ "$b" = "$a" ] && { hit=1; break; }; done
+    if [ "$hit" != 1 ]; then NS_VIOLATION="$b"; return 1; fi
   done
   return 0
 }
