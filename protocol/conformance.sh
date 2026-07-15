@@ -8,8 +8,8 @@
 #                                     # (driver verbs: capabilities, turn-end <dir>,
 #                                     #  session-end <dir> <sid> — see c13_adapter)
 #
-# Status: C01-C28 live, including the adapter-mode C13 drive, the §12 council gate,
-# the §13 index fold, and the §14 annotation loop.
+# Status: C01-C29 live, including the adapter-mode C13 drive, the §12 council gate,
+# the §13 index fold, the §14 annotation loop, and the §9 namespace fence.
 #
 # Env overrides: CLAIM_CMD (default: claim), COMPLETE_CMD (default: complete),
 #                GATE_CMD (default: pre-commit-gate), PROGRESS_CMD (default: progress),
@@ -29,6 +29,11 @@ COUNCIL_CMD=${COUNCIL_CMD:-council}
 INDEX_CMD=${INDEX_CMD:-index}
 ANNOT_WRITE_CMD=${ANNOT_WRITE_CMD:-annotate-write}
 export PROGRESS_CMD   # adapters resolve their emitter through this in adapter mode
+
+# Single source of truth for §9's reserved bus sub-namespaces (ADAPTER-2 fence).
+# check_namespaces, c13_shared_asserts, and c28 all read this one list — do not
+# fork a second hardcoded allow-list.
+RESERVED_NAMESPACES="inbox claimed done approvals council annotations sessions events.jsonl registry.json .gitkeep"
 ADAPTER_CMD=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -536,16 +541,14 @@ for line in open(sys.argv[1]):
     if line.strip(): json.loads(line)
 PY
   fi
-  # ADAPTER-2: nothing harness-private under .agents/ — only the SPEC §2 entries
-  local f b
-  for f in .agents/* .agents/.[!.]*; do
-    [ -e "$f" ] || continue
-    b=$(basename "$f")
-    case "$b" in
-      inbox|claimed|done|approvals|council|annotations|events.jsonl|registry.json) ;;
-      *) bad "$id" "unexpected entry under .agents/: $b (ADAPTER-2)"; return ;;
-    esac
-  done
+  # ADAPTER-2: nothing harness-private under .agents/ — only RESERVED_NAMESPACES
+  # (§9). Regression guard: sessions/ is reserved, not harness-private — inject
+  # it transiently to prove the shared fence (check_namespaces) accepts it
+  # rather than false-failing (the bug this guard would have caught).
+  mkdir -p .agents/sessions
+  check_namespaces .agents; local ns_rc=$?
+  rmdir .agents/sessions 2>/dev/null
+  [ $ns_rc -eq 0 ] || { bad "$id" "unexpected entry under .agents/: $NS_VIOLATION (ADAPTER-2)"; return; }
   # ...and nothing smuggled INSIDE the spec'd directories: no subdirectories,
   # and every nested file must match its directory's content type.
   local viol
@@ -935,16 +938,16 @@ PY
   grep -q 'Cap retries at 3\.' "$f" \
     || { bad "$id" "first annotation overwritten by the second (ANNOT-3)"; return; }
 
-  # ADAPTER-2 allowlist: annotations/ is an accepted bus dir; nested files match
-  # annotations/<task>/<turn>-<seq>.json; the only nested dir is the per-task dir.
+  # ADAPTER-2 allowlist (RESERVED_NAMESPACES, §9): regression guard — sessions/
+  # is reserved, not harness-private; inject it transiently to prove
+  # check_namespaces accepts it. annotations/ is an accepted bus dir; nested
+  # files match annotations/<task>/<turn>-<seq>.json; the only nested dir is
+  # the per-task dir (checked separately below).
   local viol
-  viol=$(find "$bus" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | while read -r p; do
-    case "$(basename "$p")" in
-      inbox|claimed|done|approvals|council|annotations) ;;
-      *) printf '%s\n' "$(basename "$p")" ;;
-    esac
-  done | head -1)
-  [ -z "$viol" ] || { bad "$id" "unexpected bus dir: $viol (ADAPTER-2)"; return; }
+  mkdir -p "$bus/sessions"
+  check_namespaces "$bus"; local ns_rc=$?
+  rmdir "$bus/sessions" 2>/dev/null
+  [ $ns_rc -eq 0 ] || { bad "$id" "unexpected bus entry: $NS_VIOLATION (ADAPTER-2)"; return; }
   viol=$(find "$bus/annotations" -mindepth 1 -type f 2>/dev/null | while read -r p; do
     case "$p" in */annotations/*/*.json) ;; *) printf '%s\n' "$p" ;; esac
   done | head -1)
@@ -954,14 +957,46 @@ PY
   ok "$id" "exclusive-create + next-seq; task_annotation event (author+seq, no body); gitignored; allowlist (ANNOT-1..7, EVENT-2/3, ADAPTER-2)"
 }
 
+# Reserved bus sub-namespaces directly under .agents/ (§9, ADAPTER-2 fence). Any
+# other entry (a stray harness-private dir, a rogue file) fails conformance.
+# Reads the single RESERVED_NAMESPACES list (defined at top of file). On
+# rejection, sets NS_VIOLATION to the offending basename for the caller to report.
+check_namespaces() { # check_namespaces <bus> -> 0 if every entry is reserved, 1 otherwise
+  local bus="$1" f b a hit
+  NS_VIOLATION=""
+  for f in "$bus"/* "$bus"/.[!.]*; do
+    [ -e "$f" ] || continue
+    b=$(basename "$f")
+    hit=0
+    for a in $RESERVED_NAMESPACES; do [ "$b" = "$a" ] && { hit=1; break; }; done
+    if [ "$hit" != 1 ]; then NS_VIOLATION="$b"; return 1; fi
+  done
+  return 0
+}
+
+c29() { # namespace fence / ADAPTER-2 (§9): only reserved entries directly under .agents/
+  local id="C29-namespace-fence"
+  local root; root=$(mktemp -d "${TMPDIR:-/tmp}/agents-namespace.XXXXXX")
+  local bus="$root/.agents"
+  mkdir -p "$bus"/{inbox,claimed,done,approvals,council,annotations,sessions}
+  : > "$bus/events.jsonl"; : > "$bus/registry.json"; : > "$bus/.gitkeep"
+  check_namespaces "$bus" \
+    || { bad "$id" "legal namespace set (incl. sessions/) rejected (false positive)"; rm -rf "$root"; return; }
+  mkdir -p "$bus/harness-private"
+  check_namespaces "$bus" \
+    && bad "$id" "stray .agents/harness-private/ accepted (ADAPTER-2)" \
+    || ok "$id" "legal namespaces incl. sessions/ pass; stray entry rejected (ADAPTER-2, §9)"
+  rm -rf "$root"
+}
+
 # --- run -----------------------------------------------------------------------
 c01; c02; c03; c04; c05; c06; c07; c08; c09; c10; c11; c12; c13; c14
 c15; c16; c17; c18; c19; c20
 c21; c22; c23; c24
 c25; c26; c27
-c28
+c28; c29
 printf '\n%d passed, %d failed, %d skipped\n' "$PASS" "$FAIL" "$SKIP"
-# All 28 cases are live (0 stubs). A skip means a tool was missing from PATH or a
+# All 29 cases are live (0 stubs). A skip means a tool was missing from PATH or a
 # prerequisite failed — a misconfigured run, not a pass. Fail closed so a fully
 # skipped run can never report green (0 passed / 0 failed must not exit 0).
 [ "$FAIL" -eq 0 ] && [ "$SKIP" -eq 0 ] && [ "$PASS" -gt 0 ] || exit 1

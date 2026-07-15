@@ -4,7 +4,7 @@ The thin-waist contract for cross-harness agent coordination. Any driver harness
 
 **Scope (v0.1):** task queue + neutral progress + approvals + events. Single machine, single repo.
 **Added in v0.2:** the council quality gate (§12) — `bin/council`, the `council_verdict` event, conformance C15–C20; and the index fold (§13) — `bin/index`, the derived `~/.agents/index.json` cache, conformance C21–C24.
-**Added in v0.3:** the annotation loop (§14) — per-turn human notes injected as next-prompt context; the `task_annotation` event; `.agents/annotations/` on the bus. Conformance **C28** drives the bus tool `bin/annotate-write` via `ANNOT_WRITE_CMD` (mirroring how `COUNCIL_CMD` points at `bin/council`); the suite is now **28/0**.
+**Added in v0.3:** the annotation loop (§14) — per-turn human notes injected as next-prompt context; the `task_annotation` event; `.agents/annotations/` on the bus. Conformance **C28** drives the bus tool `bin/annotate-write` via `ANNOT_WRITE_CMD` (mirroring how `COUNCIL_CMD` points at `bin/council`). Also added in v0.3: `.agents/sessions/` (§9) reserves the universal cross-harness session inbox as tool-agnostic shared bus state under the ADAPTER-2 fence; conformance **C29** guards the reserved-namespace allow-list directly under `.agents/`. The suite is now **29/0**.
 **Out of scope:** multi-machine claiming (git-ref race, reserved), agent registry, dependency scheduling, timeout recovery, Windows.
 
 Normative keywords MUST / MUST NOT / SHOULD / MAY follow RFC 2119. Every MUST has a conformance check ID (§10).
@@ -28,11 +28,12 @@ Normative keywords MUST / MUST NOT / SHOULD / MAY follow RFC 2119. Every MUST ha
   events.jsonl  # append-only event log
   council/      # RESERVED (v0.2) — verdict files
   annotations/  # per-turn human annotation notes (§14, v0.3)
+  sessions/     # RESERVED (v0.3) — universal cross-harness session inbox
 ```
 
 - **LAYOUT-1**: The bus MUST live in the main checkout, never inside a worktree. From any worktree it is resolved as `$(dirname "$(git rev-parse --git-common-dir)")/.agents`.
 - **LAYOUT-2**: `inbox/`, `claimed/`, `done/`, `approvals/` MUST exist (`.gitkeep` permitted) before any bus operation.
-- **LAYOUT-3**: Git tracking policy: `inbox/*.md`, `done/*.md`, `.gitkeep` committed; `claimed/`, `approvals/`, `events.jsonl`, `council/`, `annotations/` gitignored.
+- **LAYOUT-3**: Git tracking policy: `inbox/*.md`, `done/*.md`, `.gitkeep` committed; `claimed/`, `approvals/`, `events.jsonl`, `council/`, `annotations/`, `sessions/` gitignored.
 
 ## 3. Mission Packet
 
@@ -106,7 +107,7 @@ Human airlock before agent commits. Token = file existence.
 A conformant adapter, per session: claim (or receive pre-claimed packet) → emit `task_claimed` → project `task_progress` at milestones → request approval before committing → complete → emit `task_complete`/`task_failed` → emit `session_end` at shutdown when the harness supports exit hooks.
 
 - **ADAPTER-1**: Adapters MUST treat the packet as the complete work specification.
-- **ADAPTER-2**: Adapters MUST NOT store harness-private state under `.agents/` (decision 4 fence).
+- **ADAPTER-2**: Adapters MUST NOT store harness-private state under `.agents/` (decision 4 fence). This forbids state private to one harness (e.g. a `.pi/`-style per-tool scratch dir) — it does NOT forbid the tool-agnostic, harness-neutral namespaces reserved in §9 (`council/`, `annotations/`, `sessions/`, …), which are shared bus state, not harness-private state, and remain legal. Any entry directly under `.agents/` that is not one of the reserved namespaces in §9 fails conformance (C29).
 
 ## 9. Reserved Namespaces (do not repurpose)
 
@@ -114,6 +115,7 @@ A conformant adapter, per session: claim (or receive pre-claimed packet) → emi
 |---|---|
 | `.agents/council/` | council verdicts — one file per task, `<task-id>.json`: `{task, verdict, ts, votes[]}`. Contract is now live in §12 (v0.2). Supersedes ARCHITECTURE.md's two divergent sketches (per-task `.result` vs per-evaluator files). |
 | `.agents/annotations/` | per-turn annotation notes — `<task-id>/<turn>-<seq>.json`: `{task, turn, anchor, ts, author, body, consumed}`. Contract live in §14 (v0.3). |
+| `.agents/sessions/` | universal cross-harness session inbox: `<ts>-<harness>-<slug>.md` + `index.json`. Derived/local (gitignored, same class as `council/`). Written by the `agent-session` CLI; read by all harnesses. Tool-agnostic shared bus state — not harness-private (ADAPTER-2). |
 | `.agents/registry.json` | agent fleet registry (v1) |
 | `~/.agents/index.json` | global derived cache across repos — written by `bin/index`, NEVER source of truth. Contract is now live in §13 (v0.2). |
 | `refs/tasks/*` | multi-machine claim race (v2) |
@@ -152,6 +154,7 @@ A conformant adapter, per session: claim (or receive pre-claimed packet) → emi
 | C26 council diff stdin | COUNCIL-13, COUNCIL-14 (stdin diff; seam invoked 3×; exactly three Vote objects) |
 | C27 council diff edges | COUNCIL-15 (empty diff → all-ABSTAIN FAIL, exit 0; unresolvable range → exit 1, nothing on stdout) |
 | C28 annotation loop | ANNOT-1..7 (exclusive-create; next-seq; event append; `annotations/` allowlist; EVENT-2/3; consumed flag). Drives `bin/annotate-write` via `ANNOT_WRITE_CMD`. |
+| C29 namespace fence | ADAPTER-2, §9 (`check_namespaces` helper: a bus with every reserved namespace incl. `sessions/` MUST pass; a stray non-reserved entry directly under `.agents/`, e.g. `harness-private/`, MUST fail). |
 
 Not mechanically testable — verified by design review, not by this script: ADAPTER-1 (constrains adapter reasoning, not filesystem output), EVENT-6 (filesystem locality), EVENT-4 beyond C09's heuristic.
 
